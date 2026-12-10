@@ -1,0 +1,1177 @@
+openapi: 3.0.3
+info:
+  title: synckit protocol
+  version: "1"
+  description: |
+    Offline-first sync protocol shared by every synckit app server. This file is the source of truth:
+    the Kotlin DTOs in `synckit-protocol` are generated from it, and clients in other technologies
+    generate theirs from it too.
+
+    ## Base path
+    All endpoints live under `/api` (the server URL above). The rest of the server's URL space is
+    free for the admin UI (`/admin/`) and app pages.
+
+    ## Headers
+    Every request (except `/health` and `/version`) sends:
+    - `X-Synckit-Protocol: 1`: the protocol version. A server answers `400 PROTOCOL_UNSUPPORTED` to a
+      version it does not speak.
+    - `X-App-Schema: <n>`: the app's payload schema version. A server answers `426 CLIENT_TOO_OLD` when
+      it is older than the oldest schema it still upcasts.
+
+    ## Authentication
+    `Authorization: Bearer <accessToken>`. Access tokens are short-lived JWTs; renew them with
+    `POST /auth/refresh` and the device's long-lived refresh token (each refresh rotates it).
+
+    Scripts and integrations can send a personal API token instead (`Authorization: Bearer skt_...`,
+    created with `POST /me/tokens` or on the server's `/account/` page). It acts as its user on every
+    endpoint, except logout, password change and token management, which need a device session.
+
+    ## Client contract
+    1. Create record IDs as UUIDv7 on the device.
+    2. Record every local change in an outbox in the same transaction as the change.
+    3. Sync in order: upload missing blobs, push the outbox, then pull from the stored cursor until
+       `hasMore` is false.
+    4. Apply pulled records by `serverSeq`; treat `deleted` as a local delete (unless the record is live
+       in another space: a tombstone in the old space is how a move looks). Keep un-pushed local edits on
+       top of pulled copies. An accepted push only clears the outbox; the local copy takes the server
+       version from the pull that follows.
+    5. Send `X-Synckit-Protocol` and `X-App-Schema`; handle `426` by asking the user to update.
+    6. After `GET /sync/spaces`: backfill every space that is new to the device with
+       `GET /sync/pull?space=<id>&since=0` (up to the global cursor), and delete local records of
+       spaces that are no longer listed (left, removed, unfollowed or unpublished).
+    7. On `410 RESYNC_REQUIRED` drop the cursor and pull everything from `since=0`.
+
+    ## Timestamps
+    All timestamps are Unix epoch milliseconds (int64).
+servers:
+  - url: http://localhost:8080/api
+    description: Every path below is under /api on the server (e.g. POST /api/sync/push).
+tags:
+  - name: ops
+  - name: auth
+  - name: sync
+  - name: spaces
+  - name: feeds
+  - name: blobs
+  - name: admin
+security:
+  - bearer: []
+
+paths:
+  /health:
+    get:
+      tags: [ops]
+      operationId: health
+      security: []
+      responses:
+        "200": { description: Healthy, content: { application/json: { schema: { $ref: "#/components/schemas/Health" } } } }
+        "503": { description: Unhealthy, content: { application/json: { schema: { $ref: "#/components/schemas/Health" } } } }
+  /version:
+    get:
+      tags: [ops]
+      operationId: version
+      security: []
+      responses:
+        "200": { description: Versions, content: { application/json: { schema: { $ref: "#/components/schemas/VersionInfo" } } } }
+  /branding:
+    get:
+      tags: [ops]
+      operationId: branding
+      security: []
+      description: |
+        How the server's web pages (admin, account, the app's own) present themselves: the app's name, logo,
+        favicon and version, from the app's `branding { }` block. Absent fields mean synckit's defaults; no
+        protocol headers needed.
+      responses:
+        "200": { description: Branding, content: { application/json: { schema: { $ref: "#/components/schemas/Branding" } } } }
+
+  /auth/register:
+    post:
+      tags: [auth]
+      operationId: register
+      security: []
+      description: |
+        Creates an account, its personal space and the first device. The first account on a server
+        becomes admin and never needs an invite. Afterwards the sign-up mode decides: `open`, or
+        `invite` (an admin invite code is required).
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/RegisterRequest" } } } }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      security: []
+      description: Registers a new device for an existing account.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/LoginRequest" } } } }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /auth/refresh:
+    post:
+      tags: [auth]
+      operationId: refresh
+      security: []
+      description: Exchanges the device's refresh token for a new access token and a new refresh token.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/RefreshRequest" } } } }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "401": { $ref: "#/components/responses/Error" }
+  /auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      description: Revokes the calling device.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      responses:
+        "204": { description: Logged out }
+  /auth/password:
+    post:
+      tags: [auth]
+      operationId: changePassword
+      description: Changes the password and revokes every other device.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ChangePasswordRequest" } } } }
+      responses:
+        "204": { description: Changed }
+        "401": { $ref: "#/components/responses/Error" }
+  /me:
+    get:
+      tags: [auth]
+      operationId: me
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      responses:
+        "200": { description: The caller, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+  /me/export:
+    get:
+      tags: [auth]
+      operationId: exportMe
+      description: Every record in the caller's own spaces, as JSON.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      responses:
+        "200": { description: Export, content: { application/json: { schema: { $ref: "#/components/schemas/UserExport" } } } }
+  /me/usage:
+    get:
+      tags: [auth]
+      operationId: myUsage
+      description: |
+        Storage the caller uses: live records and files in every space they own (personal, shared and
+        feed spaces), plus files they uploaded that no record attaches yet. Records and files in a
+        shared space count against its owner, not against the member who wrote them.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      responses:
+        "200": { description: Usage, content: { application/json: { schema: { $ref: "#/components/schemas/StorageUsage" } } } }
+  /me/tokens:
+    get:
+      tags: [auth]
+      operationId: listApiTokens
+      description: The caller's active personal API tokens (not revoked, not expired). Needs a device session.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      responses:
+        "200": { description: Tokens, content: { application/json: { schema: { $ref: "#/components/schemas/ApiTokenList" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [auth]
+      operationId: createApiToken
+      description: |
+        Creates a personal API token. The token itself is in this answer only: the server keeps a hash.
+        Needs a device session (an API token cannot create tokens).
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateApiTokenRequest" } } } }
+      responses:
+        "200": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/CreatedApiToken" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+  /me/tokens/{tokenId}:
+    delete:
+      tags: [auth]
+      operationId: revokeApiToken
+      description: Revokes one of the caller's API tokens. Needs a device session.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { name: tokenId, in: path, required: true, schema: { type: string } } ]
+      responses:
+        "204": { description: Revoked }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /devices:
+    get:
+      tags: [auth]
+      operationId: listDevices
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      responses:
+        "200": { description: Devices, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceList" } } } }
+  /devices/{deviceId}:
+    delete:
+      tags: [auth]
+      operationId: revokeDevice
+      description: Revokes one device (a lost phone) without touching the others.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { name: deviceId, in: path, required: true, schema: { type: string } } ]
+      responses:
+        "204": { description: Revoked }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /sync/push:
+    post:
+      tags: [sync]
+      operationId: push
+      description: |
+        Sends a batch of local changes. Each change is checked (role, entity type, validation),
+        merged per field and written with a new `serverSeq`. Accepted and rejected changes are
+        listed separately; a rejected change should be overwritten by the server copy (`current`).
+        Pushing the same change twice is harmless.
+
+        Quota: when `retriesQuotaRejections` is true, a change that would grow the storage of a space's
+        owner past their quota is rejected with `QUOTA_EXCEEDED`. That rejection is not final: the client
+        keeps the change and its local copy and pushes it again later. Deletes and changes that shrink
+        storage are always accepted, so users can free space. Clients that do not set the flag are never
+        refused for quota (their usage still counts).
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PushRequest" } } } }
+      responses:
+        "200": { description: Result, content: { application/json: { schema: { $ref: "#/components/schemas/PushResponse" } } } }
+        "413": { $ref: "#/components/responses/Error" }
+        "426": { $ref: "#/components/responses/Error" }
+  /sync/pull:
+    get:
+      tags: [sync]
+      operationId: pull
+      description: |
+        Records changed after `since` in every space the caller can read: spaces they are a member of
+        and feeds they follow. With `space`, only that space (used to backfill a newly joined space).
+      parameters:
+        - { $ref: "#/components/parameters/Protocol" }
+        - { $ref: "#/components/parameters/AppSchema" }
+        - { name: since, in: query, required: false, schema: { type: integer, format: int64, default: 0 } }
+        - { name: limit, in: query, required: false, schema: { type: integer, format: int32, default: 500, maximum: 1000 } }
+        - { name: space, in: query, required: false, schema: { type: string } }
+      responses:
+        "200": { description: Records, content: { application/json: { schema: { $ref: "#/components/schemas/PullResponse" } } } }
+        "410": { $ref: "#/components/responses/Error" }
+        "426": { $ref: "#/components/responses/Error" }
+  /sync/spaces:
+    get:
+      tags: [sync]
+      operationId: syncSpaces
+      description: The caller's spaces with their role, and the feeds they follow.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      responses:
+        "200": { description: Spaces, content: { application/json: { schema: { $ref: "#/components/schemas/SpaceList" } } } }
+
+  /spaces:
+    post:
+      tags: [spaces]
+      operationId: createSpace
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateSpaceRequest" } } } }
+      responses:
+        "200": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Space" } } } }
+  /spaces/{spaceId}:
+    patch:
+      tags: [spaces]
+      operationId: updateSpace
+      description: Renames a space or changes its feed visibility (owner only).
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { $ref: "#/components/parameters/SpaceId" } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/UpdateSpaceRequest" } } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Space" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [spaces]
+      operationId: deleteSpace
+      description: Deletes a shared space and its records (owner only). Personal spaces cannot be deleted.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { $ref: "#/components/parameters/SpaceId" } ]
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Error" }
+  /spaces/{spaceId}/members:
+    get:
+      tags: [spaces]
+      operationId: listMembers
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { $ref: "#/components/parameters/SpaceId" } ]
+      responses:
+        "200": { description: Members, content: { application/json: { schema: { $ref: "#/components/schemas/MemberList" } } } }
+    post:
+      tags: [spaces]
+      operationId: addMember
+      description: Adds a user by username (owner only).
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { $ref: "#/components/parameters/SpaceId" } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AddMemberRequest" } } } }
+      responses:
+        "200": { description: Added, content: { application/json: { schema: { $ref: "#/components/schemas/Member" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /spaces/{spaceId}/members/{userId}:
+    patch:
+      tags: [spaces]
+      operationId: updateMember
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { $ref: "#/components/parameters/SpaceId" }, { name: userId, in: path, required: true, schema: { type: string } } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/UpdateMemberRequest" } } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Member" } } } }
+    delete:
+      tags: [spaces]
+      operationId: removeMember
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { $ref: "#/components/parameters/SpaceId" }, { name: userId, in: path, required: true, schema: { type: string } } ]
+      responses:
+        "204": { description: Removed }
+  /spaces/{spaceId}/leave:
+    post:
+      tags: [spaces]
+      operationId: leaveSpace
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { $ref: "#/components/parameters/SpaceId" } ]
+      responses:
+        "204": { description: Left }
+  /spaces/{spaceId}/invites:
+    post:
+      tags: [spaces]
+      operationId: createInvite
+      description: Creates a one-time invite code (link) to join the space with a role (owner only).
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { $ref: "#/components/parameters/SpaceId" } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateInviteRequest" } } } }
+      responses:
+        "200": { description: Invite, content: { application/json: { schema: { $ref: "#/components/schemas/Invite" } } } }
+    get:
+      tags: [spaces]
+      operationId: listInvites
+      description: |
+        The space's invites that have not expired, open or used (owner only). Codes are stored hashed, so the
+        list never includes them: a code is shown only when it is created.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { $ref: "#/components/parameters/SpaceId" } ]
+      responses:
+        "200": { description: Invites, content: { application/json: { schema: { $ref: "#/components/schemas/SpaceInviteList" } } } }
+  /spaces/{spaceId}/invites/{inviteId}:
+    delete:
+      tags: [spaces]
+      operationId: revokeInvite
+      description: Revokes an unused invite (owner only). A used invite cannot be revoked (409); remove the member instead.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { $ref: "#/components/parameters/SpaceId" }, { name: inviteId, in: path, required: true, schema: { type: string } } ]
+      responses:
+        "204": { description: Revoked }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /invites/accept:
+    post:
+      tags: [spaces]
+      operationId: acceptInvite
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AcceptInviteRequest" } } } }
+      responses:
+        "200": { description: Joined, content: { application/json: { schema: { $ref: "#/components/schemas/Space" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /feeds:
+    get:
+      tags: [feeds]
+      operationId: listFeeds
+      description: |
+        Feeds the caller may follow: `public` feeds of every user, and `members` feeds whose owner
+        picked the caller. Without a token (when the server allows anonymous feeds) only public feeds.
+      security: [ { bearer: [] }, {} ]
+      parameters:
+        - { $ref: "#/components/parameters/Protocol" }
+        - { $ref: "#/components/parameters/AppSchema" }
+        - { name: visibility, in: query, required: false, schema: { $ref: "#/components/schemas/FeedVisibility" } }
+      responses:
+        "200": { description: Feeds, content: { application/json: { schema: { $ref: "#/components/schemas/FeedList" } } } }
+  /feeds/{spaceId}/subscribe:
+    post:
+      tags: [feeds]
+      operationId: subscribeFeed
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { $ref: "#/components/parameters/SpaceId" } ]
+      responses:
+        "200": { description: Following, content: { application/json: { schema: { $ref: "#/components/schemas/Space" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [feeds]
+      operationId: unsubscribeFeed
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { $ref: "#/components/parameters/SpaceId" } ]
+      responses:
+        "204": { description: Unfollowed }
+  /feeds/{spaceId}/records:
+    get:
+      tags: [feeds]
+      operationId: readPublicFeed
+      description: Reads a public feed without following it; anonymous when the server allows it.
+      security: [ { bearer: [] }, {} ]
+      parameters:
+        - { $ref: "#/components/parameters/Protocol" }
+        - { $ref: "#/components/parameters/AppSchema" }
+        - { $ref: "#/components/parameters/SpaceId" }
+        - { name: since, in: query, required: false, schema: { type: integer, format: int64, default: 0 } }
+        - { name: limit, in: query, required: false, schema: { type: integer, format: int32, default: 500, maximum: 1000 } }
+      responses:
+        "200": { description: Records, content: { application/json: { schema: { $ref: "#/components/schemas/PullResponse" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /blobs/{sha256}:
+    parameters:
+      - { $ref: "#/components/parameters/Protocol" }
+      - { $ref: "#/components/parameters/AppSchema" }
+      - { name: sha256, in: path, required: true, schema: { type: string, pattern: "^[0-9a-f]{64}$" } }
+    head:
+      tags: [blobs]
+      operationId: checkBlob
+      description: |
+        `200` when the server already stores the file (skip the upload). `404` when it does not; the
+        `Upload-Offset` header then says how many bytes of an interrupted upload it kept.
+      responses:
+        "200": { description: Stored }
+        "404": { description: Not stored, headers: { Upload-Offset: { schema: { type: integer, format: int64 } } } }
+    put:
+      tags: [blobs]
+      operationId: uploadBlob
+      description: |
+        Uploads a file, whole or in chunks. A chunk sends `Content-Range: bytes <start>-<end>/<total>`
+        and must start at the server's current offset. The file is stored when the last byte arrives
+        and its SHA-256 matches the path. Size, type and quota limits are checked up front; the quota
+        counts the caller's records and files (see /me/usage), and a file already stored is not charged.
+      parameters:
+        - { name: Content-Range, in: header, required: false, schema: { type: string } }
+        - { name: Content-Type, in: header, required: false, schema: { type: string } }
+      requestBody: { required: true, content: { application/octet-stream: { schema: { type: string, format: binary } } } }
+      responses:
+        "200": { description: Progress, content: { application/json: { schema: { $ref: "#/components/schemas/UploadStatus" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "507": { $ref: "#/components/responses/Error" }
+    get:
+      tags: [blobs]
+      operationId: downloadBlob
+      description: Downloads a file the caller uploaded or that is attached to a record they can read.
+      responses:
+        "200": { description: File, content: { application/octet-stream: { schema: { type: string, format: binary } } } }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /admin/users:
+    get:
+      tags: [admin]
+      operationId: adminListUsers
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      responses:
+        "200": { description: Users, content: { application/json: { schema: { $ref: "#/components/schemas/AdminUserList" } } } }
+  /admin/users/{userId}:
+    patch:
+      tags: [admin]
+      operationId: adminUpdateUser
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { name: userId, in: path, required: true, schema: { type: string } } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminUpdateUserRequest" } } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/AdminUser" } } } }
+  /admin/users/{userId}/password:
+    post:
+      tags: [admin]
+      operationId: adminResetPassword
+      description: Sets a new password and revokes all the user's devices.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { name: userId, in: path, required: true, schema: { type: string } } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ResetPasswordRequest" } } } }
+      responses:
+        "204": { description: Reset }
+  /admin/users/{userId}/export:
+    get:
+      tags: [admin]
+      operationId: adminExportUser
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { name: userId, in: path, required: true, schema: { type: string } } ]
+      responses:
+        "200": { description: Export, content: { application/json: { schema: { $ref: "#/components/schemas/UserExport" } } } }
+  /admin/invites:
+    post:
+      tags: [admin]
+      operationId: adminCreateSignupInvite
+      description: Creates a one-time sign-up invite code.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateInviteRequest" } } } }
+      responses:
+        "200": { description: Invite, content: { application/json: { schema: { $ref: "#/components/schemas/Invite" } } } }
+  /admin/settings:
+    get:
+      tags: [admin]
+      operationId: adminGetSettings
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      responses:
+        "200": { description: Settings, content: { application/json: { schema: { $ref: "#/components/schemas/ServerSettings" } } } }
+    patch:
+      tags: [admin]
+      operationId: adminUpdateSettings
+      description: Changes settings without a redeploy. Omitted fields keep their value.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/UpdateServerSettingsRequest" } } } }
+      responses:
+        "200": { description: Settings, content: { application/json: { schema: { $ref: "#/components/schemas/ServerSettings" } } } }
+
+  /admin/stats:
+    get:
+      tags: [admin]
+      operationId: adminStats
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      responses:
+        "200": { description: Totals, content: { application/json: { schema: { $ref: "#/components/schemas/AdminStats" } } } }
+  /admin/users/{userId}/devices:
+    get:
+      tags: [admin]
+      operationId: adminListDevices
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { name: userId, in: path, required: true, schema: { type: string } } ]
+      responses:
+        "200": { description: Active devices, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceList" } } } }
+  /admin/devices/{deviceId}:
+    delete:
+      tags: [admin]
+      operationId: adminRevokeDevice
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { name: deviceId, in: path, required: true, schema: { type: string } } ]
+      responses:
+        "204": { description: Revoked }
+        "404": { $ref: "#/components/responses/Error" }
+  /admin/users/{userId}/tokens:
+    get:
+      tags: [admin]
+      operationId: adminListApiTokens
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { name: userId, in: path, required: true, schema: { type: string } } ]
+      responses:
+        "200": { description: Active API tokens, content: { application/json: { schema: { $ref: "#/components/schemas/ApiTokenList" } } } }
+  /admin/tokens/{tokenId}:
+    delete:
+      tags: [admin]
+      operationId: adminRevokeApiToken
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { name: tokenId, in: path, required: true, schema: { type: string } } ]
+      responses:
+        "204": { description: Revoked }
+        "404": { $ref: "#/components/responses/Error" }
+  /admin/jobs:
+    get:
+      tags: [admin]
+      operationId: adminListJobs
+      description: The app's scheduled jobs (`syncServer { jobs { } }`) and their last runs.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      responses:
+        "200": { description: Jobs, content: { application/json: { schema: { $ref: "#/components/schemas/AdminJobList" } } } }
+  /admin/jobs/{name}/run:
+    post:
+      tags: [admin]
+      operationId: adminRunJob
+      description: Runs a job now, whether due or not, and returns it with the new run. 409 when it is already running.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" }, { name: name, in: path, required: true, schema: { type: string } } ]
+      responses:
+        "200": { description: The job after the run, content: { application/json: { schema: { $ref: "#/components/schemas/AdminJob" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /admin/records:
+    get:
+      tags: [admin]
+      operationId: adminRecords
+      description: Read-only record browser, newest first. Page with `before` = the last row's serverSeq.
+      parameters:
+        - { $ref: "#/components/parameters/Protocol" }
+        - { $ref: "#/components/parameters/AppSchema" }
+        - { name: type, in: query, required: false, schema: { type: string } }
+        - { name: space, in: query, required: false, schema: { type: string } }
+        - { name: owner, in: query, required: false, schema: { type: string }, description: Username of the space owner }
+        - { name: q, in: query, required: false, schema: { type: string }, description: Text the JSON payload contains }
+        - { name: deleted, in: query, required: false, schema: { type: boolean, default: false }, description: Include tombstones }
+        - { name: before, in: query, required: false, schema: { type: integer, format: int64 } }
+        - { name: limit, in: query, required: false, schema: { type: integer, format: int32, default: 50, maximum: 200 } }
+      responses:
+        "200": { description: Records, content: { application/json: { schema: { $ref: "#/components/schemas/AdminRecordList" } } } }
+  /admin/ui:
+    get:
+      tags: [admin]
+      operationId: adminUiInfo
+      description: Title and pages of the admin UI, the app's extension pages included. 404 when the UI is disabled.
+      parameters: [ { $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/AppSchema" } ]
+      responses:
+        "200": { description: UI description, content: { application/json: { schema: { $ref: "#/components/schemas/AdminUiInfo" } } } }
+  /admin/ui/pages/{pageId}:
+    get:
+      tags: [admin]
+      operationId: adminTablePage
+      description: Rows of an app's table page, filtered by `q` and paged.
+      parameters:
+        - { $ref: "#/components/parameters/Protocol" }
+        - { $ref: "#/components/parameters/AppSchema" }
+        - { name: pageId, in: path, required: true, schema: { type: string } }
+        - { name: q, in: query, required: false, schema: { type: string } }
+        - { name: page, in: query, required: false, schema: { type: integer, format: int32, default: 1 } }
+      responses:
+        "200": { description: Table, content: { application/json: { schema: { $ref: "#/components/schemas/AdminTable" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /admin/ui/pages/{pageId}/actions/{actionId}:
+    post:
+      tags: [admin]
+      operationId: adminTableAction
+      parameters:
+        - { $ref: "#/components/parameters/Protocol" }
+        - { $ref: "#/components/parameters/AppSchema" }
+        - { name: pageId, in: path, required: true, schema: { type: string } }
+        - { name: actionId, in: path, required: true, schema: { type: string } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminActionRequest" } } } }
+      responses:
+        "200": { description: Done, content: { application/json: { schema: { $ref: "#/components/schemas/AdminActionResult" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+
+  parameters:
+    Protocol:
+      { name: X-Synckit-Protocol, in: header, required: true, schema: { type: integer, format: int32, example: 1 } }
+    AppSchema:
+      { name: X-App-Schema, in: header, required: true, schema: { type: integer, format: int32, example: 1 } }
+    SpaceId:
+      { name: spaceId, in: path, required: true, schema: { type: string } }
+
+  responses:
+    Tokens:
+      description: Tokens for the device
+      content: { application/json: { schema: { $ref: "#/components/schemas/TokenResponse" } } }
+    Error:
+      description: Error
+      content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } }
+
+  schemas:
+    Fields:
+      type: object
+      description: A record's app payload, a JSON object. Its schema belongs to the app (see X-App-Schema).
+      additionalProperties: true
+    ErrorCode:
+      type: string
+      enum:
+        - BAD_REQUEST
+        - UNAUTHORIZED
+        - FORBIDDEN
+        - NOT_FOUND
+        - CONFLICT
+        - INVALID_CREDENTIALS
+        - REGISTRATION_CLOSED
+        - INVITE_INVALID
+        - USERNAME_TAKEN
+        - RATE_LIMITED
+        - PAYLOAD_TOO_LARGE
+        - UNSUPPORTED_MEDIA_TYPE
+        - PROTOCOL_UNSUPPORTED
+        - CLIENT_TOO_OLD
+        - RESYNC_REQUIRED
+        - QUOTA_EXCEEDED
+        - UNKNOWN_TYPE
+        - VALIDATION_FAILED
+        - IMMUTABLE
+        - NOT_SHAREABLE
+        - SPACE_MISMATCH
+        - BLOB_MISSING
+        - HASH_MISMATCH
+        - INTERNAL
+    ErrorResponse:
+      type: object
+      required: [code, message]
+      properties:
+        code: { $ref: "#/components/schemas/ErrorCode" }
+        message: { type: string }
+
+    Health:
+      type: object
+      required: [status, database]
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        database: { type: boolean }
+        diskFreeBytes: { type: integer, format: int64 }
+        diskTotalBytes: { type: integer, format: int64 }
+        blobBytes: { type: integer, format: int64 }
+    VersionInfo:
+      type: object
+      required: [synckit, protocol, app, appSchema, minAppSchema]
+      properties:
+        synckit: { type: string, description: synckit server library version }
+        protocol: { type: integer, format: int32 }
+        app: { type: string, description: "App id, for example pricetracker" }
+        appSchema: { type: integer, format: int32, description: Newest app schema the server knows }
+        minAppSchema: { type: integer, format: int32, description: Oldest app schema still accepted }
+
+    RegisterRequest:
+      type: object
+      required: [username, password, deviceName]
+      properties:
+        username: { type: string, pattern: "^[a-z0-9_.-]{3,32}$" }
+        password: { type: string, minLength: 8, maxLength: 256 }
+        deviceName: { type: string, maxLength: 100 }
+        inviteCode: { type: string }
+    LoginRequest:
+      type: object
+      required: [username, password, deviceName]
+      properties:
+        username: { type: string }
+        password: { type: string }
+        deviceName: { type: string, maxLength: 100 }
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken: { type: string }
+    ChangePasswordRequest:
+      type: object
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword: { type: string }
+        newPassword: { type: string, minLength: 8, maxLength: 256 }
+    TokenResponse:
+      type: object
+      required: [user, deviceId, accessToken, accessTokenExpiresAt, refreshToken, personalSpaceId]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        deviceId: { type: string }
+        accessToken: { type: string }
+        accessTokenExpiresAt: { type: integer, format: int64 }
+        refreshToken: { type: string }
+        personalSpaceId: { type: string }
+    User:
+      type: object
+      required: [id, username, isAdmin]
+      properties:
+        id: { type: string }
+        username: { type: string }
+        isAdmin: { type: boolean }
+    Branding:
+      type: object
+      description: |
+        Presentation of the server's web pages. A field that is absent means synckit's default; an empty string
+        means hidden (for example no version shown). URLs are on this server.
+      required: [showPoweredBy]
+      properties:
+        name: { type: string, description: "App name for titles and the brand mark (absent: synckit's own title)" }
+        version: { type: string, description: "App version to show (absent or empty: none)" }
+        logoUrl: { type: string, description: "Logo image, for example /branding/logo.svg (absent: synckit's letter mark; empty: no mark)" }
+        faviconUrl: { type: string, description: "Favicon, for example /branding/favicon.png (absent: none)" }
+        showPoweredBy: { type: boolean, description: "Whether pages show synckit's version and protocol" }
+    StorageUsage:
+      type: object
+      description: |
+        Bytes a user occupies. A record's size is the length of its stored JSON (fields and their
+        versions); a file shared by several owners counts for each of them.
+      required: [recordCount, recordBytes, fileCount, fileBytes, usedBytes, quotaBytes]
+      properties:
+        recordCount: { type: integer, format: int64 }
+        recordBytes: { type: integer, format: int64 }
+        fileCount: { type: integer, format: int64 }
+        fileBytes: { type: integer, format: int64 }
+        usedBytes: { type: integer, format: int64, description: recordBytes + fileBytes }
+        quotaBytes: { type: integer, format: int64 }
+    Device:
+      type: object
+      required: [id, name, createdAt, lastSeen, current]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        createdAt: { type: integer, format: int64 }
+        lastSeen: { type: integer, format: int64 }
+        current: { type: boolean, description: True for the device making the request }
+    DeviceList:
+      type: object
+      required: [devices]
+      properties:
+        devices: { type: array, items: { $ref: "#/components/schemas/Device" } }
+
+    ApiToken:
+      type: object
+      description: A personal API token, without its secret.
+      required: [id, name, prefix, createdAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        prefix: { type: string, description: "The token's first characters (e.g. skt_AbCd), to recognize it" }
+        createdAt: { type: integer, format: int64 }
+        expiresAt: { type: integer, format: int64, description: Absent when the token never expires }
+        lastUsedAt: { type: integer, format: int64, description: Absent until first use; updated at most every few minutes }
+    ApiTokenList:
+      type: object
+      required: [tokens]
+      properties:
+        tokens: { type: array, items: { $ref: "#/components/schemas/ApiToken" } }
+    CreateApiTokenRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, description: "What the token is for (1-100 characters)" }
+        expiresInDays: { type: integer, format: int32, description: "1-3650; absent for a token that never expires" }
+    CreatedApiToken:
+      type: object
+      required: [token, info]
+      properties:
+        token: { type: string, description: "Send as `Authorization: Bearer <token>`. Shown only here." }
+        info: { $ref: "#/components/schemas/ApiToken" }
+    AttachmentRef:
+      type: object
+      description: >-
+        A file linked to a record. The blob must be uploaded before the push that links it. When the server reduces
+        images (optional), the ref stored and returned on pull may carry the sha256, size and mimeType of the reduced
+        copy instead of the uploaded original.
+      required: [sha256, name]
+      properties:
+        sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+        name: { type: string, description: "Role of the file in the record, for example photo or invoice" }
+        size: { type: integer, format: int64 }
+        mimeType: { type: string }
+    Change:
+      type: object
+      description: One local change from the outbox.
+      required: [type, id, spaceId, baseSeq]
+      properties:
+        type: { type: string, description: Registered entity type }
+        id: { type: string, description: UUIDv7 created on the device }
+        spaceId: { type: string }
+        baseSeq: { type: integer, format: int64, description: "serverSeq of the copy the change was made on; 0 for a new record" }
+        fields:
+          description: Changed fields only (or all fields of a new record). Omitted fields keep the server value.
+          allOf: [ { $ref: "#/components/schemas/Fields" } ]
+        deleted: { type: boolean, default: false }
+        attachments:
+          type: array
+          description: The record's full attachment list. Omit to keep the current one; empty removes all.
+          items: { $ref: "#/components/schemas/AttachmentRef" }
+    PushRequest:
+      type: object
+      required: [changes]
+      properties:
+        changes: { type: array, maxItems: 500, items: { $ref: "#/components/schemas/Change" } }
+        retriesQuotaRejections:
+          type: boolean
+          default: false
+          description: |
+            The client keeps changes rejected with QUOTA_EXCEEDED and retries them. Only then does the
+            server enforce the storage quota on pushes.
+    Accepted:
+      type: object
+      required: [type, id, serverSeq, merged]
+      properties:
+        type: { type: string }
+        id: { type: string }
+        serverSeq: { type: integer, format: int64 }
+        merged:
+          type: boolean
+          description: |
+            True when the stored record differs from the client's copy plus its change (a conflict was
+            resolved for the server, or other fields changed since baseSeq). The client must not mark its
+            copy as being at serverSeq; the pull that follows returns the merged record.
+    Rejected:
+      type: object
+      required: [type, id, code, message]
+      properties:
+        type: { type: string }
+        id: { type: string }
+        code: { $ref: "#/components/schemas/ErrorCode" }
+        message: { type: string }
+        current: { $ref: "#/components/schemas/SyncRecord" }
+    PushResponse:
+      type: object
+      required: [accepted, rejected]
+      properties:
+        accepted: { type: array, items: { $ref: "#/components/schemas/Accepted" } }
+        rejected: { type: array, items: { $ref: "#/components/schemas/Rejected" } }
+    SyncRecord:
+      type: object
+      description: The server copy of a record.
+      required: [type, id, spaceId, serverSeq, deleted, fields, updatedAt]
+      properties:
+        type: { type: string }
+        id: { type: string }
+        spaceId: { type: string }
+        serverSeq: { type: integer, format: int64 }
+        deleted: { type: boolean }
+        fields: { $ref: "#/components/schemas/Fields" }
+        attachments: { type: array, items: { $ref: "#/components/schemas/AttachmentRef" } }
+        updatedBy: { type: string, description: Username of the last writer }
+        updatedAt: { type: integer, format: int64 }
+    PullResponse:
+      type: object
+      required: [records, next, hasMore]
+      properties:
+        records: { type: array, items: { $ref: "#/components/schemas/SyncRecord" } }
+        next: { type: integer, format: int64, description: Cursor for the next pull (store it once the records are applied) }
+        hasMore: { type: boolean }
+
+    SpaceKind: { type: string, enum: [personal, shared] }
+    Role: { type: string, enum: [owner, editor, viewer] }
+    FeedVisibility: { type: string, enum: [none, members, public] }
+    Space:
+      type: object
+      required: [id, kind, name, feedVisibility, owner, subscribed]
+      properties:
+        id: { type: string }
+        kind: { $ref: "#/components/schemas/SpaceKind" }
+        name: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        feedVisibility: { $ref: "#/components/schemas/FeedVisibility" }
+        owner: { type: string, description: Username of the owner }
+        subscribed: { type: boolean, description: True when the caller follows this space as a feed }
+        followers: { type: integer, format: int32, description: "How many users follow it as a feed; only for a shared space the caller owns" }
+    SpaceList:
+      type: object
+      required: [spaces, cursor]
+      properties:
+        spaces: { type: array, items: { $ref: "#/components/schemas/Space" } }
+        cursor: { type: integer, format: int64, description: The newest serverSeq on the server; backfill pulls go up to it }
+    CreateSpaceRequest:
+      type: object
+      required: [name]
+      properties:
+        id: { type: string, description: Optional client-generated id (UUIDv7) so the space can be used offline }
+        name: { type: string, maxLength: 200 }
+    UpdateSpaceRequest:
+      type: object
+      properties:
+        name: { type: string, maxLength: 200 }
+        feedVisibility: { $ref: "#/components/schemas/FeedVisibility" }
+    Member:
+      type: object
+      required: [userId, username, role]
+      properties:
+        userId: { type: string }
+        username: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        joinedAt: { type: integer, format: int64, description: "When the user became a member; absent for members added before synckit 0.2" }
+    MemberList:
+      type: object
+      required: [members]
+      properties:
+        members: { type: array, items: { $ref: "#/components/schemas/Member" } }
+    AddMemberRequest:
+      type: object
+      required: [username, role]
+      properties:
+        username: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+    UpdateMemberRequest:
+      type: object
+      required: [role]
+      properties:
+        role: { $ref: "#/components/schemas/Role" }
+    CreateInviteRequest:
+      type: object
+      properties:
+        role: { $ref: "#/components/schemas/Role" }
+        expiresInHours: { type: integer, format: int32, default: 168 }
+    Invite:
+      type: object
+      required: [code, expiresAt]
+      properties:
+        id: { type: string, description: "The invite's id in GET /spaces/{spaceId}/invites (absent for sign-up invites)" }
+        code: { type: string }
+        spaceId: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        expiresAt: { type: integer, format: int64 }
+    SpaceInvite:
+      type: object
+      description: An invite to a space as listed for its owner, without its code.
+      required: [id, role, createdBy, expiresAt]
+      properties:
+        id: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        createdBy: { type: string, description: Username of who made it }
+        createdAt: { type: integer, format: int64, description: Absent for invites made before synckit 0.2 }
+        expiresAt: { type: integer, format: int64 }
+        usedBy: { type: string, description: Username of who accepted it }
+        usedAt: { type: integer, format: int64 }
+    SpaceInviteList:
+      type: object
+      required: [invites]
+      properties:
+        invites: { type: array, items: { $ref: "#/components/schemas/SpaceInvite" } }
+    AcceptInviteRequest:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string }
+
+    Feed:
+      type: object
+      required: [spaceId, name, owner, visibility, subscribed]
+      properties:
+        spaceId: { type: string }
+        name: { type: string }
+        owner: { type: string }
+        visibility: { $ref: "#/components/schemas/FeedVisibility" }
+        subscribed: { type: boolean }
+        followers: { type: integer, format: int32, description: How many users follow it }
+        recordCount: { type: integer, format: int64, description: Live records in the feed }
+        typeCounts:
+          type: object
+          description: 'Live records per entity type, for example {"product": 12, "price": 40}'
+          additionalProperties: { type: integer, format: int64 }
+        updatedAt: { type: integer, format: int64, description: When a record of the feed last changed; absent while it is empty }
+    FeedList:
+      type: object
+      required: [feeds]
+      properties:
+        feeds: { type: array, items: { $ref: "#/components/schemas/Feed" } }
+
+    UploadStatus:
+      type: object
+      required: [sha256, offset, complete]
+      properties:
+        sha256: { type: string }
+        offset: { type: integer, format: int64, description: Bytes received so far }
+        size: { type: integer, format: int64 }
+        complete: { type: boolean }
+
+    AdminUser:
+      type: object
+      required: [id, username, isAdmin, disabled, createdAt, devices, storageUsedBytes, quotaBytes]
+      properties:
+        id: { type: string }
+        username: { type: string }
+        isAdmin: { type: boolean }
+        disabled: { type: boolean }
+        createdAt: { type: integer, format: int64 }
+        devices: { type: integer, format: int32 }
+        storageUsedBytes: { type: integer, format: int64, description: recordBytes + fileBytes }
+        quotaBytes: { type: integer, format: int64 }
+        recordBytes: { type: integer, format: int64, default: 0 }
+        fileBytes: { type: integer, format: int64, default: 0 }
+    AdminUserList:
+      type: object
+      required: [users]
+      properties:
+        users: { type: array, items: { $ref: "#/components/schemas/AdminUser" } }
+    AdminUpdateUserRequest:
+      type: object
+      properties:
+        isAdmin: { type: boolean }
+        disabled: { type: boolean }
+        quotaMb: { type: integer, format: int64, description: Per-user storage quota; -1 resets to the server default }
+    ResetPasswordRequest:
+      type: object
+      required: [newPassword]
+      properties:
+        newPassword: { type: string, minLength: 8, maxLength: 256 }
+    RegistrationMode: { type: string, enum: [invite, open] }
+    ServerSettings:
+      type: object
+      required: [registration, publicFeedsAnonymous, defaultQuotaMb]
+      properties:
+        registration: { $ref: "#/components/schemas/RegistrationMode" }
+        publicFeedsAnonymous: { type: boolean }
+        defaultQuotaMb: { type: integer, format: int64 }
+    UpdateServerSettingsRequest:
+      type: object
+      properties:
+        registration: { $ref: "#/components/schemas/RegistrationMode" }
+        publicFeedsAnonymous: { type: boolean }
+        defaultQuotaMb: { type: integer, format: int64 }
+    UserExport:
+      type: object
+      required: [user, spaces, records, exportedAt]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        exportedAt: { type: integer, format: int64 }
+        spaces: { type: array, items: { $ref: "#/components/schemas/Space" } }
+        records: { type: array, items: { $ref: "#/components/schemas/SyncRecord" } }
+    AdminStats:
+      type: object
+      required: [users, admins, disabledUsers, devices, devicesSeen7d, personalSpaces, sharedSpaces, feeds, types, blobCount, blobBytes, currentSeq, purgedSeq]
+      properties:
+        users: { type: integer, format: int64 }
+        admins: { type: integer, format: int64 }
+        disabledUsers: { type: integer, format: int64 }
+        devices: { type: integer, format: int64 }
+        devicesSeen7d: { type: integer, format: int64 }
+        personalSpaces: { type: integer, format: int64 }
+        sharedSpaces: { type: integer, format: int64 }
+        feeds: { type: integer, format: int64 }
+        types: { type: array, items: { $ref: "#/components/schemas/TypeStats" } }
+        blobCount: { type: integer, format: int64 }
+        blobBytes: { type: integer, format: int64 }
+        recordBytes: { type: integer, format: int64, default: 0, description: Size of every live record }
+        currentSeq: { type: integer, format: int64 }
+        purgedSeq: { type: integer, format: int64 }
+    TypeStats:
+      type: object
+      required: [type, live, tombstones, rules]
+      properties:
+        type: { type: string }
+        live: { type: integer, format: int64 }
+        tombstones: { type: integer, format: int64 }
+        rules: { type: array, items: { type: string }, description: "Entity rules, for example shareable or immutable" }
+    AdminJob:
+      type: object
+      required: [name, schedule, nextRunAt]
+      properties:
+        name: { type: string }
+        schedule: { type: string, description: "Human-readable, e.g. every 1h or daily at 07:00 (Europe/Madrid)" }
+        lastStartedAt: { type: integer, format: int64 }
+        lastFinishedAt: { type: integer, format: int64 }
+        lastDurationMs: { type: integer, format: int64 }
+        lastError: { type: string, description: Absent when the last run succeeded }
+        nextRunAt: { type: integer, format: int64, description: When the job is next due (now when overdue) }
+    AdminJobList:
+      type: object
+      required: [jobs]
+      properties:
+        jobs: { type: array, items: { $ref: "#/components/schemas/AdminJob" } }
+    AdminRecord:
+      type: object
+      required: [record, spaceName, spaceKind, owner]
+      properties:
+        record: { $ref: "#/components/schemas/SyncRecord" }
+        spaceName: { type: string }
+        spaceKind: { $ref: "#/components/schemas/SpaceKind" }
+        owner: { type: string, description: Username of the space owner }
+    AdminRecordList:
+      type: object
+      required: [records]
+      properties:
+        records: { type: array, items: { $ref: "#/components/schemas/AdminRecord" } }
+        before: { type: integer, format: int64, description: Pass as `before` for the next (older) page; absent on the last page }
+    AdminPageKind: { type: string, enum: [table, script, link] }
+    AdminPage:
+      type: object
+      required: [id, title, kind]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        kind: { $ref: "#/components/schemas/AdminPageKind" }
+        href: { type: string, description: "link pages: the target; script pages: the module URL" }
+    AdminUiInfo:
+      type: object
+      required: [title, app, appSchema, pages]
+      properties:
+        title: { type: string }
+        app: { type: string }
+        appSchema: { type: integer, format: int32 }
+        pages: { type: array, items: { $ref: "#/components/schemas/AdminPage" } }
+    AdminTableAction:
+      type: object
+      required: [id, label, perRow]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        confirm: { type: string, description: Question to confirm before running }
+        perRow: { type: boolean, description: "True: a button on each row; false: one button for the page" }
+    AdminTableRow:
+      type: object
+      required: [id, cells]
+      properties:
+        id: { type: string }
+        cells: { type: array, items: { type: string } }
+    AdminTable:
+      type: object
+      required: [title, columns, rows, total, page, pageSize, actions]
+      properties:
+        title: { type: string }
+        description: { type: string }
+        columns: { type: array, items: { type: string } }
+        rows: { type: array, items: { $ref: "#/components/schemas/AdminTableRow" } }
+        total: { type: integer, format: int32 }
+        page: { type: integer, format: int32 }
+        pageSize: { type: integer, format: int32 }
+        actions: { type: array, items: { $ref: "#/components/schemas/AdminTableAction" } }
+    AdminActionRequest:
+      type: object
+      properties:
+        rowId: { type: string }
+    AdminActionResult:
+      type: object
+      properties:
+        message: { type: string }

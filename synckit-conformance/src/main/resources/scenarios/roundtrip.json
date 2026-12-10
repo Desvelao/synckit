@@ -1,0 +1,21 @@
+{
+  "name": "roundtrip",
+  "description": "A record created on one device reaches another device of the same user, then its edit and delete do too.",
+  "steps": [
+    {"op": "register", "user": "alice", "device": "phone"},
+    {"op": "login", "user": "alice", "device": "tablet"},
+    {"op": "edit", "device": "phone", "id": "n1", "fields": {"title": "Hello", "body": "first"}},
+    {"op": "sync", "device": "phone"},
+    {"op": "sync", "device": "tablet"},
+    {"op": "expectField", "device": "tablet", "id": "n1", "field": "title", "value": "Hello"},
+    {"op": "edit", "device": "tablet", "id": "n1", "fields": {"body": "second"}},
+    {"op": "sync", "device": "tablet"},
+    {"op": "sync", "device": "phone"},
+    {"op": "expectField", "device": "phone", "id": "n1", "field": "body", "value": "second"},
+    {"op": "delete", "device": "phone", "id": "n1"},
+    {"op": "sync", "device": "phone"},
+    {"op": "sync", "device": "tablet"},
+    {"op": "expectMissing", "device": "tablet", "id": "n1"},
+    {"op": "expectSame", "devices": ["phone", "tablet"]}
+  ]
+}

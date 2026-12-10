@@ -1,0 +1,17 @@
+<configuration>
+  <statusListener class="ch.qos.logback.core.status.NopStatusListener"/>
+  <!-- LOG_FORMAT=json (default, for containers) or text (make dev, tests). LOG_LEVEL sets the root level. -->
+  <appender name="json" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder class="net.logstash.logback.encoder.LogstashEncoder"/>
+  </appender>
+  <appender name="text" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder><pattern>%d{HH:mm:ss.SSS} %-5level %logger{20} - %msg%n</pattern></encoder>
+  </appender>
+  <logger name="org.flywaydb" level="WARN"/>
+  <logger name="com.zaxxer.hikari" level="WARN"/>
+  <logger name="io.netty" level="WARN"/>
+  <logger name="org.testcontainers" level="WARN"/>
+  <logger name="tc" level="WARN"/>
+  <logger name="com.github.dockerjava" level="WARN"/>
+  <root level="${LOG_LEVEL:-INFO}"><appender-ref ref="${LOG_FORMAT:-json}"/></root>
+</configuration>

@@ -1,0 +1,29 @@
+{
+  "name": "shared-space",
+  "description": "A member who joins a shared space later backfills its existing records; both users then edit offline and converge.",
+  "steps": [
+    {"op": "register", "user": "alice", "device": "alice"},
+    {"op": "register", "user": "bob", "device": "bob"},
+    {"op": "sync", "device": "bob"},
+    {"op": "createSpace", "device": "alice", "space": "list"},
+    {"op": "edit", "device": "alice", "id": "a", "space": "list", "fields": {"title": "Apples"}},
+    {"op": "edit", "device": "alice", "id": "b", "space": "list", "fields": {"title": "Bread"}},
+    {"op": "edit", "device": "alice", "id": "private", "fields": {"title": "Only mine"}},
+    {"op": "sync", "device": "alice"},
+    {"op": "sync", "device": "bob"},
+    {"op": "addMember", "device": "alice", "space": "list", "user": "bob", "role": "editor"},
+    {"op": "sync", "device": "bob"},
+    {"op": "expectCount", "device": "bob", "count": 2},
+    {"op": "expectMissing", "device": "bob", "id": "private"},
+    {"op": "edit", "device": "bob", "id": "a", "fields": {"title": "Green apples"}},
+    {"op": "edit", "device": "bob", "id": "c", "space": "list", "fields": {"title": "Cherries"}},
+    {"op": "delete", "device": "alice", "id": "b"},
+    {"op": "sync", "device": "bob"},
+    {"op": "sync", "device": "alice"},
+    {"op": "sync", "device": "bob"},
+    {"op": "expectField", "device": "alice", "id": "a", "field": "title", "value": "Green apples"},
+    {"op": "expectMissing", "device": "bob", "id": "b"},
+    {"op": "expectCount", "device": "bob", "count": 2},
+    {"op": "expectCount", "device": "alice", "count": 3}
+  ]
+}

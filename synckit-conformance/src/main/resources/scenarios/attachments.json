@@ -1,0 +1,13 @@
+{
+  "name": "attachments",
+  "description": "A file attached on one device is uploaded (in chunks) before the push and downloads on the other device.",
+  "steps": [
+    {"op": "register", "user": "alice", "device": "phone"},
+    {"op": "login", "user": "alice", "device": "tablet"},
+    {"op": "edit", "device": "phone", "id": "n1", "fields": {"title": "Receipt"}},
+    {"op": "attach", "device": "phone", "id": "n1", "name": "photo", "bytes": 200000},
+    {"op": "sync", "device": "phone"},
+    {"op": "sync", "device": "tablet"},
+    {"op": "expectAttachment", "device": "tablet", "id": "n1", "name": "photo"}
+  ]
+}

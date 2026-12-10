@@ -1,0 +1,24 @@
+{
+  "name": "quota",
+  "description": "A change refused for the storage quota stays queued on the device (not replaced by the server copy) and goes up once a delete frees space. Needs an admin session (setQuota).",
+  "steps": [
+    {"op": "register", "user": "alice", "device": "phone"},
+    {"op": "login", "user": "alice", "device": "tablet"},
+    {"op": "edit", "device": "phone", "id": "old", "bytes": 600000},
+    {"op": "sync", "device": "phone"},
+    {"op": "setQuota", "user": "alice", "count": 1},
+    {"op": "edit", "device": "phone", "id": "new", "bytes": 600000},
+    {"op": "sync", "device": "phone"},
+    {"op": "sync", "device": "tablet"},
+    {"op": "expectCount", "device": "phone", "count": 2},
+    {"op": "expectCount", "device": "tablet", "count": 1},
+    {"op": "expectMissing", "device": "tablet", "id": "new"},
+    {"op": "delete", "device": "phone", "id": "old"},
+    {"op": "sync", "device": "phone"},
+    {"op": "sync", "device": "phone"},
+    {"op": "sync", "device": "tablet"},
+    {"op": "expectMissing", "device": "tablet", "id": "old"},
+    {"op": "expectCount", "device": "tablet", "count": 1},
+    {"op": "expectSame", "devices": ["phone", "tablet"]}
+  ]
+}

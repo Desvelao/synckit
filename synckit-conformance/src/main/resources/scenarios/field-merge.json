@@ -1,0 +1,20 @@
+{
+  "name": "field-merge",
+  "description": "Offline edits of different fields on two devices both survive; the same field keeps the last push.",
+  "steps": [
+    {"op": "register", "user": "alice", "device": "phone"},
+    {"op": "login", "user": "alice", "device": "tablet"},
+    {"op": "edit", "device": "phone", "id": "n1", "fields": {"title": "Milk", "body": "1 l", "tag": "dairy"}},
+    {"op": "sync", "device": "phone"},
+    {"op": "sync", "device": "tablet"},
+    {"op": "edit", "device": "phone", "id": "n1", "fields": {"title": "Oat milk", "tag": "phone"}},
+    {"op": "edit", "device": "tablet", "id": "n1", "fields": {"body": "2 l", "tag": "tablet"}},
+    {"op": "sync", "device": "phone"},
+    {"op": "sync", "device": "tablet"},
+    {"op": "sync", "device": "phone"},
+    {"op": "expectSame", "devices": ["phone", "tablet"]},
+    {"op": "expectField", "device": "phone", "id": "n1", "field": "title", "value": "Oat milk"},
+    {"op": "expectField", "device": "phone", "id": "n1", "field": "body", "value": "2 l"},
+    {"op": "expectField", "device": "phone", "id": "n1", "field": "tag", "value": "tablet"}
+  ]
+}

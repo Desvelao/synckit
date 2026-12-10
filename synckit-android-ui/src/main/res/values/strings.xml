@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- synckit-android-ui texts. Apps translate them in values-xx/ or override any of them by name. -->
+<resources>
+    <string name="synckit_ok">OK</string>
+    <string name="synckit_cancel">Cancel</string>
+    <string name="synckit_back">Back</string>
+
+    <!-- errors -->
+    <string name="synckit_err_unreachable">The server cannot be reached. Check the address and your connection.</string>
+    <string name="synckit_err_server">The server refused the request.</string>
+    <string name="synckit_err_signed_out">You were signed out. Sign in again.</string>
+    <string name="synckit_err_update">The server needs a newer version of this app.</string>
+    <string name="synckit_err_other">Something went wrong.</string>
+
+    <!-- settings section -->
+    <string name="synckit_sync">Sync</string>
+    <string name="synckit_setup">Set up sync</string>
+    <string name="synckit_setup_hint">Sync your data with your own server and share it with others.</string>
+    <string name="synckit_account">Account</string>
+    <string name="synckit_sync_now">Sync now</string>
+    <string name="synckit_syncing">Syncing…</string>
+    <string name="synckit_last_sync">Last sync: %1$s</string>
+    <string name="synckit_never_synced">Not synced yet</string>
+    <string name="synckit_sync_failed">Sync failed: %1$s</string>
+    <string name="synckit_sync_result">Sent: %1$d · received: %2$d</string>
+    <plurals name="synckit_rejected">
+        <item quantity="one">%1$d change was refused by the server</item>
+        <item quantity="other">%1$d changes were refused by the server</item>
+    </plurals>
+    <string name="synckit_update_required">Update the app to keep syncing.</string>
+    <string name="synckit_quota_full">Storage full: some changes wait until you delete data.</string>
+    <string name="synckit_storage">Storage</string>
+    <string name="synckit_storage_used">%1$s of %2$s used</string>
+    <string name="synckit_storage_detail">Records %1$s · files %2$s</string>
+    <string name="synckit_spaces">Shared spaces</string>
+    <string name="synckit_spaces_hint">Share data with other people</string>
+    <string name="synckit_feeds">Feeds</string>
+    <string name="synckit_feeds_hint">Publish a space read-only, or follow others</string>
+    <string name="synckit_devices">Devices</string>
+    <string name="synckit_devices_hint">Phones and browsers signed in to your account</string>
+    <string name="synckit_unmetered">Files on Wi-Fi only</string>
+    <string name="synckit_unmetered_hint">Upload and download photos and documents only on unmetered networks</string>
+    <string name="synckit_sign_out">Sign out</string>
+    <string name="synckit_sign_out_title">Sign out of sync?</string>
+    <string name="synckit_sign_out_text">Your data stays on this phone. Changes made while signed out are sent when you sign in again.</string>
+
+    <!-- sign in -->
+    <string name="synckit_server_address">Server address</string>
+    <string name="synckit_server_hint">https://sync.example.org</string>
+    <string name="synckit_username">Username</string>
+    <string name="synckit_password">Password</string>
+    <string name="synckit_invite_optional">Invite code (to register)</string>
+    <string name="synckit_custom_ca">Custom CA certificate (PEM, optional)</string>
+    <string name="synckit_sign_in">Sign in</string>
+    <string name="synckit_register">Register</string>
+
+    <!-- spaces -->
+    <string name="synckit_spaces_none">No shared spaces yet. Create one, or join with an invite code.</string>
+    <string name="synckit_space_owner_role">%1$s · you are %2$s</string>
+    <string name="synckit_space_new">New space</string>
+    <string name="synckit_space_name">Name</string>
+    <string name="synckit_space_join">Join with code</string>
+    <string name="synckit_space_invite_code">Invite code</string>
+    <string name="synckit_space_members">Members</string>
+    <string name="synckit_space_members_of">Members of %1$s</string>
+    <string name="synckit_space_add_member">Add member</string>
+    <string name="synckit_space_remove">Remove</string>
+    <string name="synckit_space_invite">Invite</string>
+    <string name="synckit_space_invite_text">Share this code. It works once, until %1$s.</string>
+    <string name="synckit_space_invite_share">Join my space \"%1$s\" with this code: %2$s</string>
+    <string name="synckit_share">Share</string>
+    <string name="synckit_space_rename">Rename</string>
+    <string name="synckit_space_leave">Leave</string>
+    <string name="synckit_space_leave_title">Leave %1$s?</string>
+    <string name="synckit_space_leave_text">Its data is removed from this phone at the next sync.</string>
+    <string name="synckit_space_delete">Delete</string>
+    <string name="synckit_space_delete_title">Delete %1$s?</string>
+    <string name="synckit_space_delete_text">Everything in it is deleted for every member. This cannot be undone.</string>
+    <string name="synckit_role_owner">owner</string>
+    <string name="synckit_role_editor">editor</string>
+    <string name="synckit_role_viewer">viewer</string>
+    <string name="synckit_role_editor_hint">Can change data</string>
+    <string name="synckit_role_viewer_hint">Can only read</string>
+
+    <!-- feeds -->
+    <string name="synckit_feeds_mine">Publish your spaces</string>
+    <string name="synckit_feeds_mine_none">Create a shared space to publish it as a feed.</string>
+    <string name="synckit_feed_off">Not published</string>
+    <string name="synckit_feed_members">Members only, read-only</string>
+    <string name="synckit_feed_public">Everyone on the server, read-only</string>
+    <string name="synckit_feeds_follow">Follow</string>
+    <string name="synckit_feeds_none">No feeds to follow.</string>
+
+    <!-- devices -->
+    <string name="synckit_device_this">This device</string>
+    <string name="synckit_device_seen">Last seen %1$s</string>
+    <string name="synckit_device_revoke">Sign out</string>
+    <string name="synckit_device_revoke_title">Sign out %1$s?</string>
+    <string name="synckit_device_revoke_text">It stops syncing at once. Its local data stays on it.</string>
+</resources>

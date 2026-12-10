@@ -1,0 +1,105 @@
+# Local development stack. Every Gradle command runs in `dev`; `make help` lists the shortcuts.
+name: synckit
+
+x-toolchain: &toolchain
+  image: synckit-dev
+  user: "${UID:-1000}:${GID:-1000}"
+  group_add: ["${DOCKER_GID:-0}"]   # access to the Docker socket, for Testcontainers
+  working_dir: /repo
+  network_mode: host                # Testcontainers' mapped ports and the compose db are on localhost
+  environment:
+    HOME: /gradle
+    # The build user has no passwd entry, so JVMs would see user.home "?" (Maven local, caches).
+    JAVA_TOOL_OPTIONS: -Duser.home=/gradle
+    TESTCONTAINERS_RYUK_DISABLED: "${TESTCONTAINERS_RYUK_DISABLED:-false}"
+    TEST_JDBC_URL: "${TEST_JDBC_URL:-}"
+    TEST_JDBC_USER: "${TEST_JDBC_USER:-}"
+    TEST_JDBC_PASSWORD: "${TEST_JDBC_PASSWORD:-}"
+    CONFORMANCE_URL: "${CONFORMANCE_URL:-http://localhost:8080}"
+    TEST_VERBOSE: "${TEST_VERBOSE:-false}"
+  volumes:
+    - .:/repo
+    - gradle-cache:/gradle
+    - /var/run/docker.sock:/var/run/docker.sock
+
+services:
+  dev:
+    <<: *toolchain
+    build:
+      context: .
+      dockerfile: docker/dev.Dockerfile
+
+  # Runs the demo server that `make dev` just built (examples/demo-server/build/install). Bridge network
+  # with a published port, so it is reachable on the host's port ${PORT:-8080} from the host, the LAN,
+  # phones and emulators. It runs no Gradle and does not mount the Gradle cache: Gradle processes that
+  # share a cache coordinate over the network, which only works when they share the host network.
+  server-dev:
+    image: synckit-dev
+    user: "${UID:-1000}:${GID:-1000}"
+    working_dir: /repo
+    depends_on:
+      db: { condition: service_healthy }
+    ports:
+      - "${PORT:-8080}:8080"
+    volumes:
+      - .:/repo
+    environment:
+      DATABASE_URL: jdbc:postgresql://db:5432/synckit
+      DATABASE_USER: synckit
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:-synckit}
+      JWT_SECRET: dev-only-secret-change-me-dev-only-secret
+      PUBLIC_URL: http://localhost:${PORT:-8080}
+      PORT: "8080"
+      BLOB_DIR: /repo/data/blobs
+      REGISTRATION: open
+      PUBLIC_FEEDS_ANONYMOUS: "true"
+      ADMIN_UI: "${ADMIN_UI:-true}"
+      LOG_FORMAT: text
+    command: examples/demo-server/build/install/demo-server/bin/demo-server
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: synckit
+      POSTGRES_USER: synckit
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-synckit}
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U synckit"]
+      interval: 2s
+      retries: 30
+
+  # The demo server as a production-like image (synckit-base + jar): `make up`.
+  server:
+    image: synckit-demo
+    build:
+      context: .
+      dockerfile: docker/demo.Dockerfile
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      DATABASE_URL: jdbc:postgresql://db:5432/synckit
+      DATABASE_USER: synckit
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:-synckit}
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-dev-only-secret}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      REGISTRATION: ${REGISTRATION:-invite}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
+      DEFAULT_USER_QUOTA_MB: ${DEFAULT_USER_QUOTA_MB:-1024}
+      PUBLIC_FEEDS_ANONYMOUS: ${PUBLIC_FEEDS_ANONYMOUS:-false}
+      ADMIN_UI: ${ADMIN_UI:-true}
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080"
+    volumes:
+      - blobs:/data/blobs
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  blobs:
+  gradle-cache:
+    # Reuse an existing Gradle cache volume (e.g. another project's) with GRADLE_CACHE_VOLUME=<name> in .env.
+    name: ${GRADLE_CACHE_VOLUME:-synckit_gradle-cache}

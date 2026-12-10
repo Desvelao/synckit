@@ -1,0 +1,14 @@
+{
+  "name": "offline-queue",
+  "description": "A long offline session (more records than one pull page) syncs completely and in order.",
+  "steps": [
+    {"op": "register", "user": "alice", "device": "phone"},
+    {"op": "login", "user": "alice", "device": "tablet"},
+    {"op": "edit", "device": "phone", "id": "n{i}", "fields": {"title": "note"}, "times": 450},
+    {"op": "delete", "device": "phone", "id": "n{i}", "times": 50},
+    {"op": "sync", "device": "phone"},
+    {"op": "sync", "device": "tablet"},
+    {"op": "expectCount", "device": "tablet", "count": 400},
+    {"op": "expectSame", "devices": ["phone", "tablet"]}
+  ]
+}

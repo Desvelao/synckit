@@ -1,0 +1,8 @@
+/* The account page: one column under a top bar, on the admin UI's styles (app.css). */
+.account { max-width: 880px; margin: 0 auto; padding: 24px 20px 48px; display: flex; flex-direction: column; gap: 20px; }
+.topbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+.topbar .brand { padding: 0; }
+.token-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--line-2); }
+.token-row:first-child { border-top: 0; }
+.token-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.secret { word-break: break-all; }

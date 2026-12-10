@@ -1,0 +1,17 @@
+{
+  "name": "delete-wins",
+  "description": "A record deleted on one device and edited offline on another ends up deleted everywhere; the stale edit is rejected and the client drops it.",
+  "steps": [
+    {"op": "register", "user": "alice", "device": "phone"},
+    {"op": "login", "user": "alice", "device": "tablet"},
+    {"op": "edit", "device": "phone", "id": "n1", "fields": {"title": "Old"}},
+    {"op": "sync", "device": "phone"},
+    {"op": "sync", "device": "tablet"},
+    {"op": "delete", "device": "phone", "id": "n1"},
+    {"op": "edit", "device": "tablet", "id": "n1", "fields": {"title": "Edited offline"}},
+    {"op": "sync", "device": "phone"},
+    {"op": "sync", "device": "tablet"},
+    {"op": "expectMissing", "device": "tablet", "id": "n1"},
+    {"op": "expectSame", "devices": ["phone", "tablet"]}
+  ]
+}

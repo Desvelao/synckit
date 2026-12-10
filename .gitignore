@@ -1,0 +1,26 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+.idea/
+*.iml
+.env
+/data/
+
+# Added by git-repo-prep
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.tfstate*
+*.log
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.claude/settings.local.json
